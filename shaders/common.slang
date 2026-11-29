@@ -47,11 +47,18 @@ public struct GpuOpenPbrMaterial
     public uint   coatRoughnessTexId;
     public uint   normalTexId;
 
-    public uint   thinWalled;
+    public uint   flags;
     public uint   pad0;
     public uint   pad1;
     public uint   pad2;
 };
+
+public static const uint MAT_FLAG_THIN_WALLED = (1u << 0);
+public static const uint MAT_FLAG_ALPHA_CUTOUT = (1u << 1);
+public static const uint MAT_FLAG_DOUBLE_SIDED = (1u << 2);
+
+public bool isThinWalled(uint flags) { return (flags & MAT_FLAG_THIN_WALLED) != 0u; }
+public bool hasAlphaCutout(uint flags) { return (flags & MAT_FLAG_ALPHA_CUTOUT) != 0u; }
 
 public struct RayPayload
 {
@@ -348,4 +355,42 @@ public float3 spectral4ToLinearRgb(float4 radiance, float4 wavelengths)
     rgb.b =  0.0556434f * xyz.x - 0.2040259f * xyz.y + 1.0572252f * xyz.z;
 
     return rgb;
+}
+
+#define ALPHA_CUTOUT_THRESHOLD 0.5f
+// Helper: evaluate alpha at a candidate non-opaque triangle hit
+public bool passesAlphaCutout(
+    uint instIdx,
+    uint primIdx,
+    float2 bary,
+    GpuMeshDesc *meshDescs,
+                              GpuOpenPbrMaterial *materials,
+    Sampler2D g_Textures[]
+) {
+    GpuMeshDesc mesh = meshDescs[instIdx];
+    GpuOpenPbrMaterial mat = materials[mesh.materialId];
+
+    // If material doesn't use alpha cutout or has no texture, treat as solid hit
+    if ((mat.flags & MAT_FLAG_ALPHA_CUTOUT) == 0u || mat.baseColorTexId == 0xFFFFFFFFu)
+        return true;
+
+    // No base color texture bound -> treat as opaque
+    if (mat.baseColorTexId == 0xFFFFFFFFu)
+        return true;
+
+    uint *indices = (uint *)mesh.indexBufferAddress;
+    uint3 tri = uint3(
+        indices[primIdx * 3 + 0],
+        indices[primIdx * 3 + 1],
+        indices[primIdx * 3 + 2]
+    );
+
+    VertexAttributes *attrs = (VertexAttributes *)mesh.attributtesBufferAddress;
+    float w0 = 1.0f - bary.x - bary.y;
+    float2 uv = attrs[tri.x].uv * w0
+              + attrs[tri.y].uv * bary.x
+              + attrs[tri.z].uv * bary.y;
+
+    float alpha = g_Textures[NonUniformResourceIndex(mat.baseColorTexId)].SampleLevel(uv, 0.0f).a;
+    return alpha >= ALPHA_CUTOUT_THRESHOLD;
 }

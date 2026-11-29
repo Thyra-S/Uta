@@ -18,16 +18,26 @@ static uint32_t registerOrLoadTexture(
         return it->second;
     }
 
-    pxr::HioImageSharedPtr img = pxr::HioImage::OpenForReading(resolvedPath);
+    pxr::HioImageSharedPtr img = pxr::HioImage::OpenForReading(
+        resolvedPath,
+        0, // mip
+        0, // layer
+        pxr::HioImage::SourceColorSpace::Raw
+    );
     if (!img) {
         std::cerr << "[Warning] Failed to open texture: " << resolvedPath << "\n";
         return ~0u;
     }
 
+    const uint32_t width = static_cast<uint32_t>(img->GetWidth());
+    const uint32_t height = static_cast<uint32_t>(img->GetHeight());
+    const size_t pixelCount = static_cast<size_t>(width) * height;
+    const pxr::HioFormat nativeFormat = img->GetFormat();
+
     CpuTextureData tex{};
     tex.filepath = resolvedPath;
-    tex.width = static_cast<uint32_t>(img->GetWidth());
-    tex.height = static_cast<uint32_t>(img->GetHeight());
+    tex.width = width;
+    tex.height = height;
     tex.isSrgb = isSrgb;
     tex.pixels.resize(static_cast<size_t>(tex.width) * tex.height * 4);
 
@@ -36,11 +46,78 @@ static uint32_t registerOrLoadTexture(
     spec.height = img->GetHeight();
     spec.depth = 1;
     spec.format = pxr::HioFormatUNorm8Vec4;
-    spec.flipped = true; // Flip USD bottom-left UV origin to match Vulkan top-left
-    spec.data = tex.pixels.data();
+    spec.flipped = true; 
 
-    if (!img->Read(spec)) {
-        std::cerr << "[Warning] Failed to decode texture pixels: " << resolvedPath << "\n";
+    if (nativeFormat == pxr::HioFormatUNorm8Vec4 ||
+        nativeFormat == pxr::HioFormatUNorm8Vec4srgb) {
+        spec.format = pxr::HioFormatUNorm8Vec4;
+        spec.data = tex.pixels.data();
+        if (!img->Read(spec)) {
+            std::cerr << "[Warning] Failed to decode RGBA texture pixels: " << resolvedPath << "\n";
+            return ~0u;
+        }
+        for (size_t i = 0; i < pixelCount; ++i)
+        {
+            if (tex.pixels[i * 4 + 3] < 255) 
+            {
+                tex.hasAlpha = true;
+                break;
+            }
+        }
+    }
+    else if (nativeFormat == pxr::HioFormatUNorm8Vec3 ||
+        nativeFormat == pxr::HioFormatUNorm8Vec3srgb) {
+        std::vector<uint8_t> rgb(pixelCount * 3);
+        spec.format = pxr::HioFormatUNorm8Vec3;
+        spec.data = rgb.data();
+        if (!img->Read(spec)) {
+            std::cerr << "[Warning] Failed to decode RGB texture pixels: " << resolvedPath << "\n";
+            return ~0u;
+        }
+        for (size_t i = 0; i < pixelCount; ++i) {
+            tex.pixels[i * 4 + 0] = rgb[i * 3 + 0];
+            tex.pixels[i * 4 + 1] = rgb[i * 3 + 1];
+            tex.pixels[i * 4 + 2] = rgb[i * 3 + 2];
+            tex.pixels[i * 4 + 3] = 255;
+        }
+    }
+    else if (nativeFormat == pxr::HioFormatUNorm8Vec2 ||
+        nativeFormat == pxr::HioFormatUNorm8Vec2srgb) {
+        std::vector<uint8_t> rg(pixelCount * 2);
+        spec.format = pxr::HioFormatUNorm8Vec2;
+        spec.data = rg.data();
+        if (!img->Read(spec)) {
+            std::cerr << "[Warning] Failed to decode RG texture pixels: " << resolvedPath << "\n";
+            return ~0u;
+        }
+        for (size_t i = 0; i < pixelCount; ++i) {
+            tex.pixels[i * 4 + 0] = rg[i * 2 + 0];
+            tex.pixels[i * 4 + 1] = rg[i * 2 + 0];
+            tex.pixels[i * 4 + 2] = rg[i * 2 + 0];
+            tex.pixels[i * 4 + 3] = rg[i * 2 + 1];
+            if (!tex.hasAlpha && rg[i * 2 + 1] < 255)
+                tex.hasAlpha = true;
+        }
+    }
+    else if (nativeFormat == pxr::HioFormatUNorm8 ||
+        nativeFormat == pxr::HioFormatUNorm8srgb) {
+        std::vector<uint8_t> gray(pixelCount);
+        spec.format = pxr::HioFormatUNorm8;
+        spec.data = gray.data();
+        if (!img->Read(spec)) {
+            std::cerr << "[Warning] Failed to decode Grayscale texture pixels: " << resolvedPath << "\n";
+            return ~0u;
+        }
+        for (size_t i = 0; i < pixelCount; ++i) {
+            tex.pixels[i * 4 + 0] = gray[i];
+            tex.pixels[i * 4 + 1] = gray[i];
+            tex.pixels[i * 4 + 2] = gray[i];
+            tex.pixels[i * 4 + 3] = 255;
+        }
+    }
+    else {
+        std::cerr << "[Warning] Unsupported HioFormat (" << static_cast<int>(nativeFormat)
+            << ") for texture: " << resolvedPath << "\n";
         return ~0u;
     }
 
@@ -49,6 +126,7 @@ static uint32_t registerOrLoadTexture(
     textureCache[resolvedPath] = texId;
     return texId;
 }
+
 
 // -------------------------------------------------------------------------
 // MaterialX (.mtlx) OpenPBR Loader (Full Struct + Textures)
@@ -170,7 +248,12 @@ WavefrontData::GpuOpenPbrMaterial loadOpenPbrFromMtlx(
             glm::vec3 emissionCol = getColor3("emission_color", glm::vec3(0.0f));
             float emissionLum = getFloat("emission_luminance", 0.0f);
             mat.emissionAndLuminance = glm::vec4(emissionCol, emissionLum);
-            mat.thinWalled = getBool("geometry_thin_walled", false) ? 1u : 0u;
+            if (getBool("geometry_thin_walled", false)) {
+                mat.flags |= WavefrontData::MAT_FLAG_THIN_WALLED;
+            }
+            if (mat.baseColorTexId != ~0u && outTextures[mat.baseColorTexId].hasAlpha) {
+                mat.flags |= WavefrontData::MAT_FLAG_ALPHA_CUTOUT;
+            }
 
             break;
         }
@@ -308,8 +391,8 @@ static uint32_t resolveUsdMaterial(
                 }
                 if (readUsdInputOrTexture(surfaceShader, "geometry_normal", false, colVal, texId, outTextures, textureCache) && texId != ~0u)
                     mat.normalTexId = texId;
-                if (readUsdInputOrTexture(surfaceShader, "geometry_thin_walled", false, boolVal, texId, outTextures, textureCache) && texId == ~0u)
-                    mat.thinWalled = boolVal ? 1u : 0u;
+                if (readUsdInputOrTexture(surfaceShader, "geometry_thin_walled", false, boolVal, texId, outTextures, textureCache) && texId == ~0u && boolVal)
+                    mat.flags |= WavefrontData::MAT_FLAG_THIN_WALLED;
                 if (readUsdInputOrTexture(surfaceShader, "transmission_color", true, colVal, texId, outTextures, textureCache) && texId == ~0u)
                     mat.transmissionColor = glm::vec4(colVal[0], colVal[1], colVal[2], 1.0f);
                 if (readUsdInputOrTexture(surfaceShader, "transmission_depth", false, fltVal, texId, outTextures, textureCache) && texId == ~0u)
@@ -367,6 +450,10 @@ static uint32_t resolveUsdMaterial(
                 }
             }
         }
+    }
+
+    if (mat.baseColorTexId != ~0u && outTextures[mat.baseColorTexId].hasAlpha) {
+        mat.flags |= WavefrontData::MAT_FLAG_ALPHA_CUTOUT;
     }
 
     uint32_t newMatId = static_cast<uint32_t>(outMaterials.size());
@@ -484,6 +571,12 @@ void loadUsdScene(const std::string& filepath,
         if (!uvPrimvar.IsDefined()) {
             uvPrimvar = primvarsApi.GetPrimvar(pxr::TfToken("uv"));
         }
+        if (!uvPrimvar.IsDefined()) {
+            uvPrimvar = primvarsApi.GetPrimvar(pxr::TfToken("UVMap"));
+        }
+        if (!uvPrimvar.IsDefined()) {
+            uvPrimvar = primvarsApi.GetPrimvar(pxr::TfToken("uvmap"));
+        }
 
         pxr::VtArray<pxr::GfVec2f> uvs;
         pxr::VtIntArray uvIndices;
@@ -497,89 +590,8 @@ void loadUsdScene(const std::string& filepath,
         }
 
         // -------------------------------------------------------------
-        // 4. Triangulation & Attribute Assembly
+        // 4 & 5. Triangulation, Subset Splitting & Instance Registry
         // -------------------------------------------------------------
-        MeshGeometry meshGeom;
-        size_t indexOffset = 0;
-        size_t faceIndex = 0;
-
-        for (int faceCount : faceVertexCounts)
-        {
-            for (int i = 1; i < faceCount - 1; ++i)
-            {
-                size_t cornerIndices[3] = { indexOffset, indexOffset + i, indexOffset + i + 1 };
-                int pointIndices[3] = {
-                    faceVertexIndices[cornerIndices[0]],
-                    faceVertexIndices[cornerIndices[1]],
-                    faceVertexIndices[cornerIndices[2]]
-                };
-
-                glm::vec3 triPositions[3] = {
-                    glm::vec3(points[pointIndices[0]][0], points[pointIndices[0]][1], points[pointIndices[0]][2]),
-                    glm::vec3(points[pointIndices[1]][0], points[pointIndices[1]][1], points[pointIndices[1]][2]),
-                    glm::vec3(points[pointIndices[2]][0], points[pointIndices[2]][1], points[pointIndices[2]][2])
-                };
-
-                glm::vec3 geoNormal = glm::cross(triPositions[1] - triPositions[0], triPositions[2] - triPositions[0]);
-                float len2 = glm::dot(geoNormal, geoNormal);
-                geoNormal = (len2 > 1e-8f) ? glm::normalize(geoNormal) : glm::vec3(0.0f, 1.0f, 0.0f);
-
-                for (int v = 0; v < 3; ++v)
-                {
-                    size_t corner = cornerIndices[v];
-                    int pointIdx = pointIndices[v];
-
-                    glm::vec3 norm = geoNormal;
-                    if (!normals.empty()) {
-                        size_t rawNIdx = pointIdx;
-                        if (normInterp == pxr::UsdGeomTokens->faceVarying) {
-                            rawNIdx = corner;
-                        }
-                        else if (normInterp == pxr::UsdGeomTokens->uniform) {
-                            rawNIdx = faceIndex;
-                        }
-
-                        size_t finalNIdx = (normIsIndexed && rawNIdx < normIndices.size()) ? normIndices[rawNIdx] : rawNIdx;
-                        if (finalNIdx < normals.size()) {
-                            norm = glm::vec3(normals[finalNIdx][0], normals[finalNIdx][1], normals[finalNIdx][2]);
-                        }
-                    }
-
-                    glm::vec2 uv(0.0f);
-                    if (!uvs.empty()) {
-                        size_t rawUvIdx = pointIdx;
-                        if (uvInterp == pxr::UsdGeomTokens->faceVarying) {
-                            rawUvIdx = corner;
-                        }
-                        else if (uvInterp == pxr::UsdGeomTokens->uniform) {
-                            rawUvIdx = faceIndex;
-                        }
-
-                        size_t finalUvIdx = (uvIsIndexed && rawUvIdx < uvIndices.size()) ? uvIndices[rawUvIdx] : rawUvIdx;
-                        if (finalUvIdx < uvs.size()) {
-                            uv = glm::vec2(uvs[finalUvIdx][0], uvs[finalUvIdx][1]);
-                        }
-                    }
-
-                    meshGeom.vertices.push_back(triPositions[v]);
-                    meshGeom.attributes.push_back({ norm, 0.0f, uv, glm::vec2(0.0f) });
-                    meshGeom.indices.push_back(static_cast<uint32_t>(meshGeom.vertices.size() - 1));
-                }
-            }
-
-            indexOffset += faceCount;
-            faceIndex++;
-        }
-
-        // -------------------------------------------------------------
-        // 5. Material Binding, Transform Matrix & Instance Registry
-        // -------------------------------------------------------------
-        uint32_t matId = 0;
-        pxr::UsdShadeMaterialBindingAPI bindingApi(prim);
-        if (pxr::UsdShadeMaterial boundMat = bindingApi.ComputeBoundMaterial()) {
-            matId = resolveUsdMaterial(boundMat, outMaterials, materialCache, outTextures, textureCache);
-        }
-
         pxr::GfMatrix4d worldTransform = xformCache.GetLocalToWorldTransform(prim);
         glm::mat4 transform(1.0f);
         for (int c = 0; c < 4; ++c) {
@@ -588,15 +600,127 @@ void loadUsdScene(const std::string& filepath,
             }
         }
 
-        uint32_t meshIndex = static_cast<uint32_t>(outMeshes.size());
-        outMeshes.push_back(std::move(meshGeom));
+        // Precompute starting corner offset for every polygon face in the mesh
+        std::vector<size_t> faceStartOffsets(faceVertexCounts.size(), 0);
+        size_t runningOffset = 0;
+        for (size_t f = 0; f < faceVertexCounts.size(); ++f) {
+            faceStartOffsets[f] = runningOffset;
+            runningOffset += faceVertexCounts[f];
+        }
 
-        outInstances.push_back(SceneInstance
-            {
+        // Helper lambda to triangulate a list of face indices into a MeshGeometry
+        auto buildMeshForFaces = [&](const std::vector<int>& targetFaces, uint32_t matId) {
+            MeshGeometry meshGeom;
+            for (int faceIdxInt : targetFaces) {
+                size_t faceIndex = static_cast<size_t>(faceIdxInt);
+                if (faceIndex >= faceVertexCounts.size()) continue;
+
+                int faceCount = faceVertexCounts[faceIndex];
+                size_t indexOffset = faceStartOffsets[faceIndex];
+
+                for (int i = 1; i < faceCount - 1; ++i) {
+                    size_t cornerIndices[3] = { indexOffset, indexOffset + i, indexOffset + i + 1 };
+                    int pointIndices[3] = {
+                        faceVertexIndices[cornerIndices[0]],
+                        faceVertexIndices[cornerIndices[1]],
+                        faceVertexIndices[cornerIndices[2]]
+                    };
+
+                    glm::vec3 triPositions[3] = {
+                        glm::vec3(points[pointIndices[0]][0], points[pointIndices[0]][1], points[pointIndices[0]][2]),
+                        glm::vec3(points[pointIndices[1]][0], points[pointIndices[1]][1], points[pointIndices[1]][2]),
+                        glm::vec3(points[pointIndices[2]][0], points[pointIndices[2]][1], points[pointIndices[2]][2])
+                    };
+
+                    glm::vec3 geoNormal = glm::cross(triPositions[1] - triPositions[0], triPositions[2] - triPositions[0]);
+                    float len2 = glm::dot(geoNormal, geoNormal);
+                    geoNormal = (len2 > 1e-8f) ? glm::normalize(geoNormal) : glm::vec3(0.0f, 1.0f, 0.0f);
+
+                    for (int v = 0; v < 3; ++v) {
+                        size_t corner = cornerIndices[v];
+                        int pointIdx = pointIndices[v];
+
+                        glm::vec3 norm = geoNormal;
+                        if (!normals.empty()) {
+                            size_t rawNIdx = pointIdx;
+                            if (normInterp == pxr::UsdGeomTokens->faceVarying) rawNIdx = corner;
+                            else if (normInterp == pxr::UsdGeomTokens->uniform) rawNIdx = faceIndex;
+
+                            size_t finalNIdx = (normIsIndexed && rawNIdx < normIndices.size()) ? normIndices[rawNIdx] : rawNIdx;
+                            if (finalNIdx < normals.size()) {
+                                norm = glm::vec3(normals[finalNIdx][0], normals[finalNIdx][1], normals[finalNIdx][2]);
+                            }
+                        }
+
+                        glm::vec2 uv(0.0f);
+                        if (!uvs.empty()) {
+                            size_t rawUvIdx = pointIdx;
+                            if (uvInterp == pxr::UsdGeomTokens->faceVarying) rawUvIdx = corner;
+                            else if (uvInterp == pxr::UsdGeomTokens->uniform) rawUvIdx = faceIndex;
+
+                            size_t finalUvIdx = (uvIsIndexed && rawUvIdx < uvIndices.size()) ? uvIndices[rawUvIdx] : rawUvIdx;
+                            if (finalUvIdx < uvs.size()) {
+                                uv = glm::vec2(uvs[finalUvIdx][0], uvs[finalUvIdx][1]);
+                            }
+                        }
+
+                        meshGeom.vertices.push_back(triPositions[v]);
+                        meshGeom.attributes.push_back({ norm, 0.0f, uv, glm::vec2(0.0f) });
+                        meshGeom.indices.push_back(static_cast<uint32_t>(meshGeom.vertices.size() - 1));
+                    }
+                }
+            }
+
+            if (meshGeom.indices.empty()) return;
+
+            meshGeom.hasAlphaCutout = (outMaterials[matId].flags & WavefrontData::MAT_FLAG_ALPHA_CUTOUT) != 0u;
+            uint32_t meshIndex = static_cast<uint32_t>(outMeshes.size());
+            outMeshes.push_back(std::move(meshGeom));
+
+            outInstances.push_back(SceneInstance{
                 .meshIndex = meshIndex,
                 .transform = transform,
                 .customInstanceId = static_cast<uint32_t>(outInstances.size()),
                 .materialId = matId
-            });
+                });
+            };
+
+        // Check for per-material GeomSubsets (e.g., Blender multi-material meshes)
+        std::vector<pxr::UsdGeomSubset> subsets = pxr::UsdGeomSubset::GetGeomSubsets(
+            usdMesh, pxr::UsdGeomTokens->face, pxr::UsdShadeTokens->materialBind
+        );
+        if (subsets.empty()) {
+            subsets = pxr::UsdGeomSubset::GetAllGeomSubsets(usdMesh);
+        }
+
+        bool emittedSubsets = false;
+        for (const auto& subset : subsets) {
+            pxr::VtIntArray subsetFaces;
+            subset.GetIndicesAttr().Get(&subsetFaces);
+            if (subsetFaces.empty()) continue;
+
+            uint32_t subMatId = 0;
+            pxr::UsdShadeMaterialBindingAPI subBinding(subset.GetPrim());
+            if (pxr::UsdShadeMaterial boundMat = subBinding.ComputeBoundMaterial()) {
+                subMatId = resolveUsdMaterial(boundMat, outMaterials, materialCache, outTextures, textureCache);
+            }
+
+            std::vector<int> faceList(subsetFaces.begin(), subsetFaces.end());
+            buildMeshForFaces(faceList, subMatId);
+            emittedSubsets = true;
+        }
+
+        // Fallback: single-material mesh with no subsets
+        if (!emittedSubsets) {
+            uint32_t matId = 0;
+            pxr::UsdShadeMaterialBindingAPI bindingApi(prim);
+            if (pxr::UsdShadeMaterial boundMat = bindingApi.ComputeBoundMaterial()) {
+                matId = resolveUsdMaterial(boundMat, outMaterials, materialCache, outTextures, textureCache);
+            }
+
+            std::vector<int> allFaces(faceVertexCounts.size());
+            std::iota(allFaces.begin(), allFaces.end(), 0);
+            buildMeshForFaces(allFaces, matId);
+        }
     }
 }

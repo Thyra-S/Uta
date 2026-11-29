@@ -826,10 +826,14 @@ void SpectralWavefrontPt::buildBLAS(MeshGeometry& mesh)
         .indexData = {.deviceAddress = indexAddress }
     };
 
+    vk::GeometryFlagBitsKHR geomFlags = mesh.hasAlphaCutout
+        ? vk::GeometryFlagBitsKHR{}
+    : vk::GeometryFlagBitsKHR::eOpaque;
+
     vk::AccelerationStructureGeometryKHR asGeom{
         .geometryType = vk::GeometryTypeKHR::eTriangles,
         .geometry = {.triangles = triangles },
-        .flags = vk::GeometryFlagBitsKHR::eOpaque
+        .flags = geomFlags
     };
 
     vk::AccelerationStructureBuildGeometryInfoKHR buildInfo{

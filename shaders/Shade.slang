@@ -384,14 +384,27 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
             shadowDesc.TMin = 1e-3f;
             shadowDesc.TMax = dist - 2e-3f;
 
-            RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> shadowQuery;
+            RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> shadowQuery;
             shadowQuery.TraceRayInline(
             g_TLAS,
-            RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
+            RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH,
             0xFF,
-                                       shadowDesc
-        );
-            while (shadowQuery.Proceed()) {}
+            shadowDesc
+            );
+            while (shadowQuery.Proceed())
+            {
+                if (shadowQuery.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
+                {
+                    uint candInst = shadowQuery.CandidateInstanceIndex();
+                    uint candPrim = shadowQuery.CandidatePrimitiveIndex();
+                    float2 candBary = shadowQuery.CandidateTriangleBarycentrics();
+
+                    if (passesAlphaCutout(candInst, candPrim, candBary, meshDescs, materials, g_Textures))
+                    {
+                        shadowQuery.CommitNonOpaqueTriangleHit();
+                    }
+                }
+            }
 
             if (shadowQuery.CommittedStatus() == COMMITTED_NOTHING)
             {

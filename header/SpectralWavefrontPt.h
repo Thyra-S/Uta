@@ -124,6 +124,12 @@ namespace WavefrontData
         vk::raii::ImageView view = nullptr;
     };
 
+    enum MaterialFlags : uint32_t {
+        MAT_FLAG_THIN_WALLED = 1u << 0,
+        MAT_FLAG_ALPHA_CUTOUT = 1u << 1,
+        MAT_FLAG_DOUBLE_SIDED = 1u << 2,
+    };
+
     struct alignas(16) GpuOpenPbrMaterial
     {
         /* ------------------BASE LOBE------------------ */
@@ -184,14 +190,14 @@ namespace WavefrontData
         uint32_t  normalTexId{ ~0u };
 
         // Geometry flags and final 16-byte alignment padding
-        uint32_t  thinWalled{ 0 };
+        uint32_t flags;
         uint32_t  pad0{ 0 };
         uint32_t  pad1{ 0 };
         uint32_t  pad2{ 0 };
     };
 
     static_assert(sizeof(GpuOpenPbrMaterial) % 16 == 0, "Material struct must be a multiple of 16 bytes");
-}
+};
 
 struct alignas(16) VertexAttributes
 {
@@ -212,6 +218,7 @@ struct MeshGeometry {
     std::vector<glm::vec3> vertices;
     std::vector<VertexAttributes> attributes;
     std::vector<uint32_t> indices;
+    bool hasAlphaCutout = false;
 
     // Per-mesh GPU allocations
     vk::raii::Buffer vertexBuffer = nullptr;

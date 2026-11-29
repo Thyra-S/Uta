@@ -4,6 +4,7 @@
 #include <vector>
 #include <filesystem>
 #include <unordered_map>
+#include <numeric>
 
 #include "SpectralWavefrontPt.h"
 
@@ -20,6 +21,7 @@
 #include <pxr/usd/usdShade/shader.h>
 #include <pxr/usd/ar/resolver.h>
 #include <pxr/imaging/hio/image.h>
+#include <pxr/usd/usdGeom/subset.h>
 #pragma warning(pop)
 
 #include <MaterialXCore/Document.h>
@@ -30,6 +32,7 @@ struct CpuTextureData {
     uint32_t width = 0;
     uint32_t height = 0;
     bool isSrgb = true; // true =VK_FORMAT_R8G8B8A8_SRGB, false = VK_FORMAT_R8G8B8A8_UNORM
+	bool hasAlpha = false;
     std::vector<uint8_t> pixels; // RGBA8 tightly packed
 };
 

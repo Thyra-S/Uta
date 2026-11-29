@@ -34,6 +34,9 @@
     <None Include="materials\gold.mtlx" />
     <None Include="materials\matte_floor.mtlx" />
     <None Include="models\cornell_glass_teapot.usda" />
+    <None Include="models\cornell_tex_tp\cornell_tex_tp.usda" />
+    <None Include="models\nature_teapot.usda" />
+    <None Include="models\nature_tp\nature_teapot.usda" />
     <None Include="shaders\Intersect.slang" />
     <None Include="shaders\OpenPBRMat.slang" />
     <None Include="shaders\RayGen.slang" />

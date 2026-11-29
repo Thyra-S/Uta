@@ -53,5 +53,8 @@
     <None Include="materials\matte_floor.mtlx" />
     <None Include="materials\gold.mtlx" />
     <None Include="models\cornell_glass_teapot.usda" />
+    <None Include="models\nature_teapot.usda" />
+    <None Include="models\cornell_tex_tp\cornell_tex_tp.usda" />
+    <None Include="models\nature_tp\nature_teapot.usda" />
   </ItemGroup>
 </Project>
